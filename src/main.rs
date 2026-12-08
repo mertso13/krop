@@ -6,6 +6,7 @@ mod bgra_image;
 mod clipboard;
 mod com_initialization;
 mod config;
+mod crosshair_cursor;
 mod dpi_awareness;
 mod folder_picker;
 mod osd;

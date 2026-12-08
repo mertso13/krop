@@ -1,4 +1,5 @@
 use crate::bgra_image::BgraImage;
+use crate::crosshair_cursor::CrosshairCursor;
 use crate::screen_capture::{DibSection, FrozenScreen, VirtualScreenBounds};
 use crate::selection::{crop_bgra_region, is_selection_large_enough, normalized_selection_rect};
 use std::borrow::Borrow;
@@ -12,13 +13,14 @@ use windows::Win32::Graphics::Gdi::{
     UpdateWindow, WHITE_BRUSH,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, IDC_CROSS, LoadCursorW, MSG, RegisterClassW, SW_SHOW,
-    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, WNDCLASSW, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT, WM_RBUTTONDOWN, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HCURSOR, HTCLIENT, IDC_CROSS, LoadCursorW, MSG, RegisterClassW,
+    SW_SHOW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, WNDCLASSW,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_PAINT, WM_RBUTTONDOWN,
+    WM_SETCURSOR, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{Error, PCWSTR, Result, w};
 
@@ -36,10 +38,12 @@ pub fn select_region(frozen_screen: FrozenScreen) -> Result<Option<BgraImage>> {
     let state_pointer: *mut OverlayState = &mut *state;
     let window = create_overlay_window(bounds, state_pointer)?;
     unsafe {
+        (*state_pointer).crosshair_cursor = CrosshairCursor::create(GetDpiForWindow(window)).ok();
         let _ = SetForegroundWindow(window);
         let _ = SetFocus(Some(window));
         let _ = ShowWindow(window, SW_SHOW);
         let _ = UpdateWindow(window);
+        let _ = SetCursor(Some((*state_pointer).cursor_handle()));
     }
     run_overlay_message_loop(state_pointer);
     unsafe {
@@ -53,6 +57,7 @@ struct OverlayState {
     pointer_position: POINT,
     selection_anchor: Option<POINT>,
     cropped_image: Option<BgraImage>,
+    crosshair_cursor: Option<CrosshairCursor>,
     finished: bool,
 }
 
@@ -63,8 +68,15 @@ impl OverlayState {
             pointer_position: POINT::default(),
             selection_anchor: None,
             cropped_image: None,
+            crosshair_cursor: None,
             finished: false,
         })
+    }
+
+    fn cursor_handle(&self) -> HCURSOR {
+        self.crosshair_cursor
+            .as_ref()
+            .map_or_else(|| unsafe { LoadCursorW(None, IDC_CROSS).unwrap_or_default() }, CrosshairCursor::handle)
     }
 
     fn screen_width(&self) -> i32 {
@@ -352,7 +364,6 @@ fn register_overlay_window_class(instance: HINSTANCE) -> Result<()> {
         style: CS_HREDRAW | CS_VREDRAW,
         lpfnWndProc: Some(overlay_window_procedure),
         hInstance: instance,
-        hCursor: unsafe { LoadCursorW(None, IDC_CROSS).unwrap_or_default() },
         lpszClassName: OVERLAY_WINDOW_CLASS,
         ..Default::default()
     };
@@ -411,6 +422,14 @@ unsafe extern "system" fn overlay_window_procedure(
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
+            WM_SETCURSOR => {
+                if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
+                    SetCursor(Some(state.cursor_handle()));
+                    LRESULT(1)
+                } else {
+                    DefWindowProcW(window, message, wparam, lparam)
+                }
+            }
             WM_MOUSEMOVE => {
                 state.pointer_position = client_point(lparam);
                 if state.selection_anchor.is_some() {
